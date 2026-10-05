@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Darwin
+import DeskMuxCore
 
 struct MonitorFollowGate {
   var candidate: String?
@@ -37,7 +38,10 @@ struct PhysicalMonitorRoute: Codable, Equatable, Sendable {
 }
 
 enum MonitorDDC {
-  private static let operationLock = NSLock()
+  private static let operationLock = NSRecursiveLock()
+  static func exclusively<T>(_ operation: () throws -> T) rethrows -> T {
+    try operationLock.withLock(operation)
+  }
   static func run(helper: URL, arguments: [String]) throws -> String {
     try operationLock.withLock { try runUnlocked(helper: helper, arguments: arguments) }
   }
@@ -151,28 +155,39 @@ enum MonitorDDC {
       return
     }
     busy = true; failed = false; input = nil
-    message = target == nil ? "Reading monitor…" : "Switching and checking stability (up to 30 seconds)…"
+    message = target == nil ? "Reading monitor…" : "Switching and checking stability (about 30 seconds)…"
     let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/deskmux-ddc")
     Task {
       let result: Result<Int, Error> = await Task.detached {
         do {
-          let args = ["display", displayUUID]
-          // Resolve the exact display and prove read access before issuing any write.
-          let first = try MonitorDDC.run(helper: helper, arguments: args + ["get", "input"])
-          guard let current = PhysicalMonitorRoute.parseInput(first) else { throw Self.readError() }
-          guard let target else { return .success(current) }
-          if current == target { return .success(current) }
-          _ = try MonitorDDC.run(helper: helper, arguments: args + ["set", "input", String(target)])
-          let deadline = Date().addingTimeInterval(30)
-          var stable = 0
-          while Date() < deadline {
-            try await Task.sleep(for: .seconds(3))
-            let output = try? MonitorDDC.run(helper: helper, arguments: args + ["get", "input"])
-            let value = output.flatMap(PhysicalMonitorRoute.parseInput)
-            stable = value == target ? stable + 1 : 0
-            if stable >= 3 { return .success(target) }
+          return try MonitorDDC.exclusively {
+            let args = ["display", displayUUID]
+            let log = DeskMuxRuntimeEventLog(directory: FileManager.default.homeDirectoryForCurrentUser
+              .appendingPathComponent("Library/Application Support/DeskMux", isDirectory: true))
+            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+            func record(_ detail: String) {
+              log.recordNetwork("monitor_control", peer: "local", build: build,
+                detail: "display=\(displayUUID) target=\(target.map(String.init) ?? "read") \(detail)")
+            }
+            record("started")
+            do {
+              let value = try MonitorInputOperation.perform(target: target, read: {
+                let output = try MonitorDDC.run(helper: helper, arguments: args + ["get", "input"])
+                guard let value = PhysicalMonitorRoute.parseInput(output), value > 0 else {
+                  throw NSError(domain: "Monitor", code: 4, userInfo: [NSLocalizedDescriptionKey:
+                    "Invalid input reply: \(String(output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500)))"])
+                }
+                return value
+              }, write: { value in
+                _ = try MonitorDDC.run(helper: helper, arguments: args + ["set", "input", String(value)])
+              }, trace: record)
+              record("confirmed input=\(value)")
+              return .success(value)
+            } catch {
+              record("failed: \(error.localizedDescription)")
+              throw error
+            }
           }
-          throw NSError(domain: "Monitor", code: 3, userInfo: [NSLocalizedDescriptionKey: "The requested input did not stay selected. No automatic switch-back was sent. Check the destination Mac and use the monitor’s input menu if needed."])
         } catch { return .failure(error) }
       }.value
       busy = false
@@ -190,9 +205,6 @@ enum MonitorDDC {
     }
   }
 
-  nonisolated private static func readError() -> Error {
-    NSError(domain: "Monitor", code: 4, userInfo: [NSLocalizedDescriptionKey: "Could not read this desk’s AOC monitor. No switch was attempted."])
-  }
 }
 
 struct PhysicalMonitorCard: View {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.12 — Reliable monitor readback and switching
+
+- Retry temporary monitor read failures before aborting a switch, with bounded
+  delays and no write unless a valid input read succeeds.
+- Keep background window-placement polling out of the complete switch and
+  verification transaction; require three matching replies even when the
+  requested input was already selected.
+- Validate DDC reply framing, checksum and requested feature code, use 50 ms
+  command pacing, and preserve failed replies in local monitor diagnostics.
+
 ## 0.2.11 — Recover from an unreachable network route
 
 - Temporarily lower the preference of a peer network interface after a connection

@@ -21,7 +21,7 @@
 # define KVM		0xE7
 # define ASUS_KVM	0xF3
 
-# define DDC_WAIT			10000	// Depending on display this must be set to as high as 50000
+# define DDC_WAIT			50000	// Allow the monitor to settle between DDC messages
 # define DDC_ITERATIONS		2		// Depending on display this must be set higher
 # define DDC_MCDP_READ_WAIT	50000	// 10 ms returned empty MCDP29xx replies in testing
 # define DDC_BUFFER_SIZE	256
@@ -48,7 +48,7 @@ IOReturn	performDDCRead(IOAVServiceRef avService, DDCPacket *packet);
 IOReturn	performDDCWriteAtChipAddress(IOAVServiceRef avService, UInt32 chipAddress, DDCPacket *packet);
 IOReturn	performDDCReadAtChipAddress(IOAVServiceRef avService, UInt32 chipAddress, DDCPacket *packet);
 
-DDCValue	convertI2CtoDDC(char *i2cBytes);
+DDCValue	convertI2CtoDDC(const UInt8 *bytes, size_t length, UInt8 expectedCode);
 
 // External functions
 

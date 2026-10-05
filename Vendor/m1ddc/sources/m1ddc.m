@@ -122,7 +122,13 @@ static DDCValue readingOperation(DDCTransport *transport, DDCPacket *packet) {
         return dummyAttr;
     }
 
-    return convertI2CtoDDC((char *)readPacket.data);
+    DDCValue value = convertI2CtoDDC(readPacket.data, 12, packet->data[2]);
+    if (value.curValue < 0) {
+        NSMutableString *reply = [NSMutableString string];
+        for (int i = 0; i < 11; ++i) { [reply appendFormat:@"%02x ", readPacket.data[i]]; }
+        writeToStdOut([NSString stringWithFormat:@"Invalid DDC reply for VCP %02x: %@\n", packet->data[2], reply]);
+    }
+    return value;
 }
 
 // Function to handle the writing operation (set, chg)

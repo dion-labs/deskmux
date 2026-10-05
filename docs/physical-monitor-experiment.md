@@ -20,9 +20,13 @@ are closed. It requires two seconds of stable ownership, serializes DDC work,
 coalesces changes to the latest owner, and waits three seconds after an operation
 before starting another. Unknown agent state cancels the candidate. Any control
 failure disables follow until explicitly re-enabled; no infinite retries occur.
-Before a write, the exact UUID must support a valid input read. A changed input
-must be observed three consecutive times, with three-second intervals, within
-the bounded verification period. Helper invocations time out after three
+Before a write, the exact UUID must support a valid input read. Temporary read
+failures receive up to three attempts with 0.5/1 second delays. A requested input
+must be observed three consecutive times, with three-second intervals, even
+if already selected. The overall operation has a 30-second deadline (a helper
+already running may take up to another three seconds). The complete operation
+is serialized against local window-placement polling. This does not lock out
+other DDC applications such as Lunar or commands from another Mac. Helper invocations time out after three
 seconds. No automatic rollback is sent. Physical monitor controls are the
 fallback if a destination has no picture.
 
@@ -53,3 +57,19 @@ window behavior require real-desk testing; readback is not a picture-health test
 
 MacBook inactive-HDMI DDC access is not yet validated. If unavailable, its UI
 reports that window placement is paused rather than guessing the active input.
+
+## Monitor recovery diagnostics (0.2.12)
+
+The helper validates reply source, length, opcode, result, requested VCP feature,
+and checksum before decoding values; invalid packets return their raw bytes in
+an error. Commands use 50 ms pacing. No alternate input or automatic rollback
+is written during recovery. Failed reads and verification outcomes are recorded
+as `monitor_control` events in the existing local `network.jsonl` diagnostic log.
+
+October 5 investigation captured the Studio UI's initial-read failure. Retrying
+the same UI action successfully selected USB-C. Lunar was also running; cross-app
+DDC contention is a possible contributor, not a demonstrated root cause.
+Synthetic state-machine and native packet-decoder tests cover transient failures,
+no-write-on-read-failure, bounded verification, exclusive polling, malformed and
+wrong-feature replies. Physical image and longer-term recurrence remain separate
+from DDC readback verification.
