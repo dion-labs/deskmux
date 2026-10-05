@@ -73,3 +73,11 @@ Synthetic state-machine and native packet-decoder tests cover transient failures
 no-write-on-read-failure, bounded verification, exclusive polling, malformed and
 wrong-feature replies. Physical image and longer-term recurrence remain separate
 from DDC readback verification.
+
+The first live round-trip check did not establish stable MacBook selection:
+readback changed 17 -> 18 -> 21 without another test write. One reply was a
+DDC null message (`6e 80 be`, followed by residual bytes); the hardened decoder
+rejected it. This is compatible with an unavailable/busy response, not a valid
+input value. The test explicitly restored and confirmed Studio input 21.
+Monitor auto-input scanning, destination signal availability and other controllers
+remain possible causes of the HDMI fallback; no claim of causation is made.
