@@ -7,8 +7,9 @@ explained; an input read is not proof of a valid picture.
 
 The Displays page contains explicit controls for this desk only. It resolves exactly one local AOC by vendor/product IDs before each operation;
 a stored Studio UUID is never used to address the MacBook display. It persists
-the input mapping in local preferences. It never modifies the
-other monitor or sends monitor commands through the peer.
+the input mapping in local preferences. When the Studio sees no local AOC, Refresh and the two presets use the paired
+MacBook app. The MacBook resolves the AOC locally and returns its verified input
+or a diagnostic. Both apps must be running version 0.2.13 or later.
 
 Studio desk selects AOC USB-C; Split desk selects AOC HDMI 1. The ViewSonic
 is assumed to remain on its existing Studio connection. These are video-only
@@ -81,3 +82,16 @@ rejected it. This is compatible with an unavailable/busy response, not a valid
 input value. The test explicitly restored and confirmed Studio input 21.
 Monitor auto-input scanning, destination signal availability and other controllers
 remain possible causes of the HDMI fallback; no claim of causation is made.
+
+## MacBook relay verification (0.2.13)
+
+On December 7 the Studio detected only the ViewSonic. The paired MacBook
+identified the AOC and returned HDMI 1 (17) after the DDC Get VCP checksum
+and read offset were corrected. A Studio preset request reached verification
+but did not establish USB-C (21) within 30 seconds. The final read was 17.
+A subsequent MacBook preset request confirmed 17 across three reads.
+The Studio video signal on USB-C remains unverified.
+
+For a paired Studio, run the signed app executable with
+`--macbook-monitor read`, `--macbook-monitor studio`, or
+`--macbook-monitor macbook` to exercise the MacBook path directly.

@@ -1,6 +1,7 @@
 import Foundation
 
 public enum PeerSessionPurpose: String, Codable, Equatable, Sendable {
+  case monitorControl
   case inputRelay
   case appUpdate
 }
@@ -50,6 +51,15 @@ public struct DeskMuxClipboardUpdate: Codable, Equatable, Sendable {
   }
 }
 
+public enum AOCMonitorRequest: String, Codable, Sendable {
+  case read, studio, macbook
+}
+
+public enum AOCMonitorReply: Codable, Equatable, Sendable {
+  case confirmed(Int)
+  case failed(String)
+}
+
 public enum InputWireMessage: Codable, Equatable, Sendable {
   case hello(peerID: PeerID, protocolVersion: Int, purpose: PeerSessionPurpose)
   case ready(peerID: PeerID, motionPort: UInt16?)
@@ -60,6 +70,9 @@ public enum InputWireMessage: Codable, Equatable, Sendable {
   case eventAck(sequence: UInt64, receiverProcessingNanoseconds: UInt64)
   case releaseAll
   case goodbye
+  case monitorReady(peerID: PeerID, challenge: UUID)
+  case monitorRequest(AOCMonitorRequest, challenge: UUID)
+  case monitorReply(AOCMonitorReply)
   case appUpdate(DeskMuxUpdatePackage)
   case appUpdateResult(DeskMuxUpdateResult)
   case clipboardUpdate(DeskMuxClipboardUpdate)

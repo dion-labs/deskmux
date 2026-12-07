@@ -7,6 +7,30 @@ import Testing
 
 // These fixtures instantiate the real ReceiverSession, but NEVER the native
 // dependency factory, BonjourInputReceiver, input injector, clipboard or updater.
+@Test func monitorRequestReturnsMacBookReadbackOnce() throws {
+  let fixture = try ReceiverAcceptanceHarness(monitorHandler: { $0 == .studio ? .confirmed(21) : .failed("unexpected preset") })
+  defer { fixture.stop() }
+  try fixture.client.send(.hello(peerID: PeerID(rawValue: "studio"),
+    protocolVersion: InputWireMessage.currentProtocolVersion, purpose: .monitorControl))
+  #expect(fixture.receipt.waitForMessages(1))
+  guard case .monitorReady(_, let challenge) = fixture.receipt.messages.first else {
+    Issue.record("missing monitor challenge"); return
+  }
+  try fixture.client.send(.monitorRequest(.studio, challenge: challenge))
+  #expect(fixture.receipt.waitForMessages(2))
+  #expect(fixture.receipt.messages.last == .monitorReply(.confirmed(21)))
+  try fixture.client.send(.monitorRequest(.macbook, challenge: challenge))
+  #expect(fixture.waitForEnd())
+}
+
+@Test func monitorRequestRejectsInputSession() throws {
+  let fixture = try ReceiverAcceptanceHarness(monitorHandler: { _ in Issue.record("unexpected monitor request"); return .confirmed(17) })
+  defer { fixture.stop() }
+  try fixture.hello()
+  try fixture.client.send(.monitorRequest(.read, challenge: UUID()))
+  #expect(fixture.waitForEnd())
+}
+
 @Test func receiverHandshakeInputAndDisconnectReleaseHeldStateOnce() throws {
   let fixture = try ReceiverAcceptanceHarness()
   defer { fixture.stop() }
@@ -368,7 +392,8 @@ private final class ReceiverAcceptanceHarness: @unchecked Sendable {
   var server: ReceiverSession { lock.withLock { storedServer! } }
   var endCount: Int { lock.withLock { endedCount } }
 
-  init(effects: ReceiverFakeEffects = ReceiverFakeEffects(), acceptsUpdates: Bool = false) throws {
+  init(effects: ReceiverFakeEffects = ReceiverFakeEffects(), acceptsUpdates: Bool = false,
+       monitorHandler: (@Sendable (AOCMonitorRequest) async -> AOCMonitorReply)? = nil) throws {
     self.effects = effects
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -377,8 +402,8 @@ private final class ReceiverAcceptanceHarness: @unchecked Sendable {
     listener.newConnectionHandler = { [weak self] nw in
       guard let self else { nw.cancel(); return }
       do {
-        let session = try ReceiverSession(localPeerID: PeerID(rawValue: "synthetic-receiver"),
-          nwConnection: nw, sharedKey: "synthetic-receiver-secret", acceptsAppUpdates: acceptsUpdates,
+        let session = try ReceiverSession(localPeerID: PeerID(rawValue: monitorHandler == nil ? "synthetic-receiver" : "macbook"),
+          nwConnection: nw, sharedKey: "synthetic-receiver-secret", monitorHandler: monitorHandler, acceptsAppUpdates: acceptsUpdates,
           dependencies: effects.dependencies, motionPort: nil, queue: self.queue,
           activityChanged: { _ in }, ended: { [weak self] _ in
             guard let self else { return }

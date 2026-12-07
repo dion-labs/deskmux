@@ -12,7 +12,7 @@ public final class BonjourAppUpdateSource: @unchecked Sendable {
   private let queue = DispatchQueue(label: "dev.deskmux.app.update", qos: .userInitiated)
   private let lock = NSLock()
   private var connection: InputPeerConnection?
-  private var result: DeskMuxUpdateResult?
+  private var result: InputWireMessage?
   private var failure: Error?
 
   public init(
@@ -28,6 +28,21 @@ public final class BonjourAppUpdateSource: @unchecked Sendable {
   }
 
   public func send(_ package: DeskMuxUpdatePackage) throws -> DeskMuxUpdateResult {
+    guard case .appUpdateResult(let result) = try exchange(.appUpdate(package), purpose: .appUpdate) else {
+      throw BonjourInputRelayError.receiverRejected("unexpected update response")
+    }
+    return result
+  }
+
+  public func requestMonitor(_ request: AOCMonitorRequest) throws -> Int {
+    switch try exchange(nil, purpose: .monitorControl, monitor: request) {
+    case .monitorReply(.confirmed(let input)): return input
+    case .monitorReply(.failed(let reason)): throw BonjourInputRelayError.receiverRejected(reason)
+    default: throw BonjourInputRelayError.receiverRejected("unexpected monitor response")
+    }
+  }
+
+  private func exchange(_ request: InputWireMessage?, purpose: PeerSessionPurpose, monitor: AOCMonitorRequest? = nil) throws -> InputWireMessage {
     guard sharedKey.count >= 16 else { throw BonjourInputRelayError.sharedKeyTooShort }
     let discovered = try discoverDestination(timeout: 8)
     let completed = DispatchSemaphore(value: 0)
@@ -43,15 +58,24 @@ public final class BonjourAppUpdateSource: @unchecked Sendable {
       messageHandler: { [weak self] message in
         guard let self else { return }
         switch message {
-        case .ready(let peerID, _) where peerID == destinationPeerID:
+        case .ready(let peerID, _) where peerID == destinationPeerID && purpose == .appUpdate:
+          guard let request else { return }
           do {
-            try lock.withLock { try connection?.send(.appUpdate(package)) }
+            try lock.withLock { try connection?.send(request) }
           } catch {
             recordFailure(error)
             completed.signal()
           }
-        case .appUpdateResult(let updateResult):
-          lock.withLock { result = updateResult }
+        case .monitorReady(let peerID, let challenge) where peerID == destinationPeerID:
+          guard let monitor else { return }
+          do {
+            try lock.withLock { try connection?.send(.monitorRequest(monitor, challenge: challenge)) }
+          } catch {
+            recordFailure(error)
+            completed.signal()
+          }
+        case .appUpdateResult where purpose == .appUpdate, .monitorReply where purpose == .monitorControl:
+          lock.withLock { result = message }
           completed.signal()
         default:
           break
@@ -69,8 +93,8 @@ public final class BonjourAppUpdateSource: @unchecked Sendable {
                   peerID: sourcePeerID,
                   // App updates remain compatible with the v2 receiver so a
                   // newer Studio can deliver the protocol upgrade itself.
-                  protocolVersion: 2,
-                  purpose: .appUpdate
+                  protocolVersion: purpose == .appUpdate ? 2 : InputWireMessage.currentProtocolVersion,
+                  purpose: purpose
                 )
               )
             }
@@ -94,7 +118,7 @@ public final class BonjourAppUpdateSource: @unchecked Sendable {
     lock.withLock { connection = peerConnection }
     peerConnection.start()
 
-    guard completed.wait(timeout: .now() + 30) == .success else {
+    guard completed.wait(timeout: .now() + (purpose == .monitorControl ? 45 : 30)) == .success else {
       let localNetworkDenied =
         nwConnection.currentPath?.unsatisfiedReason == .localNetworkDenied
       peerConnection.cancel()
@@ -107,7 +131,7 @@ public final class BonjourAppUpdateSource: @unchecked Sendable {
     }
     guard let result = lock.withLock({ result }) else {
       peerConnection.cancel()
-      throw BonjourInputRelayError.receiverRejected("no update acknowledgement")
+      throw BonjourInputRelayError.receiverRejected("no peer acknowledgement")
     }
     try? peerConnection.send(.goodbye)
     peerConnection.cancel()

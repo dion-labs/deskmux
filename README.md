@@ -31,7 +31,7 @@ Different Apple Accounts work. No cloud account or subscription is needed.
 
 ## Before you download
 
-This is **v0.2.12, a public preview**. Daily use has been validated with a
+This is **v0.2.13, a public preview**. Daily use has been validated with a
 Mac Studio M1 Ultra, MacBook Pro M1 Pro and Logitech MX Master 4 (Bolt on the
 desktop, Bluetooth on the laptop), on macOS 26.5.2. The deployment target is
 macOS 14+, but older versions and other HID++ mice need testing. The download
@@ -47,8 +47,8 @@ images and files stay local. Sensitive copied text is shared too. See
 [Security and privacy](SECURITY.md).
 
 Experimental AOC monitor controls are included, with peer-local display
-discovery and opt-in input following and window placement. MacBook HDMI
-switching still requires physical validation. Complete video routing is not
+discovery and opt-in input following and window placement. When the Studio sees
+no AOC, its Displays panel uses the paired MacBook to read or switch the monitor. MacBook HDMI readback has been verified. Selection of Studio USB-C through the MacBook still requires a successful physical test. Complete video routing is not
 a supported release feature. Virtual-display streaming is experimental.
 
 ## Set up your desk

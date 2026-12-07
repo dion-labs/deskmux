@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.13 — Switch the AOC through the MacBook
+
+- Route Studio monitor requests through the paired MacBook when the AOC is absent locally. The MacBook checks the selected input and returns the result to the Studio.
+
+- Correct Get VCP framing and the HDMI read offset. Live verification confirmed MacBook HDMI input 17. The Studio USB-C preset did not reach stable input 21 on the test desk.
+
 ## 0.2.12 — Reliable monitor readback and switching
 
 - Retry temporary monitor read failures before aborting a switch, with bounded

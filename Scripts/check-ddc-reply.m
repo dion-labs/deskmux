@@ -7,6 +7,9 @@ static void checksum(UInt8 *p) {
 }
 int main(void) {
     @autoreleasepool {
+        DDCPacket request = createDDCPacket(INPUT);
+        prepareDDCRead(&request);
+        assert(request.data[3] == (0x6e ^ 0x51 ^ 0x82 ^ 0x01 ^ 0x60));
         UInt8 p[11] = {0x6e, 0x88, 0x02, 0, 0x60, 0, 0x12, 0x34, 0, 21, 0};
         checksum(p);
         DDCValue v = convertI2CtoDDC(p, sizeof(p), INPUT);

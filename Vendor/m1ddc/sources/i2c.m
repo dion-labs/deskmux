@@ -3,17 +3,6 @@
 #include "i2c.h"
 #include "utils.h"
 
-static int getBytesUsed(UInt8* data) {
-    int bytes = 0;
-    // Check up to DDC_BUFFER_SIZE bytes, not sizeof(data) which is just pointer size
-    for (int i = 0; i < DDC_BUFFER_SIZE; ++i) {
-        if (data[i] != 0) {
-            bytes = i + 1;
-        }
-    }
-    return bytes;
-}
-
 // Function to get ready for DDC operations for a specific display attribute
 DDCPacket createDDCPacket(UInt8 attrCode) {
     DDCPacket packet = {};
@@ -23,10 +12,11 @@ DDCPacket createDDCPacket(UInt8 attrCode) {
 }
 
 // Prepare DDC packet for read
-void prepareDDCRead(UInt8* data) {
+void prepareDDCRead(DDCPacket *packet) {
+    UInt8 *data = packet->data;
     data[0] = 0x82;
     data[1] = 0x01;
-    data[3] = 0x6e ^ data[0] ^ data[1] ^ data[2] ^ data[3];
+    data[3] = 0x6e ^ packet->inputAddr ^ data[0] ^ data[1] ^ data[2];
 }
 
 // Prepare DDC packet for write
@@ -43,15 +33,15 @@ void prepareDDCWrite(DDCPacket *packet, UInt16 newValue) {
 IOReturn performDDCReadAtChipAddress(IOAVServiceRef avService, UInt32 chipAddress, DDCPacket *packet) {
     memset(packet->data, 0, sizeof(UInt8) * DDC_BUFFER_SIZE);
     usleep(chipAddress == DDC_CHIP_ADDRESS_MCDP29XX ? DDC_MCDP_READ_WAIT : DDC_WAIT);
-    return IOAVServiceReadI2C(avService, chipAddress, packet->inputAddr, packet->data, 12);
+    return IOAVServiceReadI2C(avService, chipAddress, 0, packet->data, 12);
 }
 
 IOReturn performDDCWriteAtChipAddress(IOAVServiceRef avService, UInt32 chipAddress, DDCPacket *packet) {
     IOReturn ret;
 
-    for (int i = 0; i < DDC_ITERATIONS; ++i) {
+    for (int i = 0; i < (packet->data[1] == 0x01 ? 1 : DDC_ITERATIONS); ++i) {
         usleep(DDC_WAIT);
-        if ((ret = IOAVServiceWriteI2C(avService, chipAddress, packet->inputAddr, packet->data, getBytesUsed(packet->data)))) {
+        if ((ret = IOAVServiceWriteI2C(avService, chipAddress, packet->inputAddr, packet->data, 2 + (packet->data[0] & 0x7f)))) {
             return ret;
         }
     }

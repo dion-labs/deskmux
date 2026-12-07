@@ -1020,6 +1020,7 @@ public final class BonjourInputReceiver: @unchecked Sendable {
 
   private let peerID: PeerID
   private let sharedKey: String
+  private let monitorHandler: (@Sendable (AOCMonitorRequest) async -> AOCMonitorReply)?
   private let acceptsAppUpdates: Bool
   private let serviceType: String
   private let versionAdvertisement: DeskMuxVersionAdvertisement?
@@ -1035,6 +1036,7 @@ public final class BonjourInputReceiver: @unchecked Sendable {
   public init(
     peerID: PeerID,
     sharedKey: String,
+    monitorHandler: (@Sendable (AOCMonitorRequest) async -> AOCMonitorReply)? = nil,
     acceptsAppUpdates: Bool = false,
     serviceType: String = BonjourInputRelaySource.serviceType,
     versionAdvertisement: DeskMuxVersionAdvertisement? = nil,
@@ -1042,6 +1044,7 @@ public final class BonjourInputReceiver: @unchecked Sendable {
   ) {
     self.peerID = peerID
     self.sharedKey = sharedKey
+    self.monitorHandler = monitorHandler
     self.acceptsAppUpdates = acceptsAppUpdates
     self.serviceType = serviceType
     self.versionAdvertisement = versionAdvertisement
@@ -1151,6 +1154,7 @@ public final class BonjourInputReceiver: @unchecked Sendable {
         localPeerID: peerID,
         nwConnection: nwConnection,
         sharedKey: sharedKey,
+        monitorHandler: monitorHandler,
         acceptsAppUpdates: acceptsAppUpdates,
         dependencies: .production(motionSessions: motionSessions),
         motionPort: motionReceiver?.port?.rawValue,
@@ -1177,6 +1181,7 @@ public final class BonjourInputReceiver: @unchecked Sendable {
 
 final class ReceiverSession: @unchecked Sendable {
   private let localPeerID: PeerID
+  private let monitorHandler: (@Sendable (AOCMonitorRequest) async -> AOCMonitorReply)?
   private let acceptsAppUpdates: Bool
   private let activityChanged: @Sendable (PeerID) -> Void
   private let ended: @Sendable (ObjectIdentifier) -> Void
@@ -1188,6 +1193,8 @@ final class ReceiverSession: @unchecked Sendable {
   private var injector: (any ReceiverInputSink)?
   private var localEscapeMonitor: (any ReceiverEscapeMonitor)?
   private var connection: InputPeerConnection!
+  private let monitorChallenge = UUID()
+  private var monitorRequested = false
   private var finished = false
   private var returnRequested = false
 
@@ -1195,6 +1202,7 @@ final class ReceiverSession: @unchecked Sendable {
     localPeerID: PeerID,
     nwConnection: NWConnection,
     sharedKey: String,
+    monitorHandler: (@Sendable (AOCMonitorRequest) async -> AOCMonitorReply)? = nil,
     acceptsAppUpdates: Bool,
     dependencies: ReceiverSessionDependencies,
     motionPort: UInt16?,
@@ -1203,6 +1211,7 @@ final class ReceiverSession: @unchecked Sendable {
     ended: @escaping @Sendable (ObjectIdentifier) -> Void
   ) throws {
     self.localPeerID = localPeerID
+    self.monitorHandler = monitorHandler
     self.acceptsAppUpdates = acceptsAppUpdates
     self.dependencies = dependencies
     self.motionPort = motionPort
@@ -1258,7 +1267,14 @@ final class ReceiverSession: @unchecked Sendable {
         remotePeerID = peerID
         sessionPurpose = purpose
       }
-      try connection.send(.ready(peerID: localPeerID, motionPort: motionPort))
+      if purpose == .monitorControl {
+        guard monitorHandler != nil, peerID.rawValue == "studio", localPeerID.rawValue == "macbook" else {
+          throw BonjourInputRelayError.receiverRejected("monitor control unavailable")
+        }
+        try connection.send(.monitorReady(peerID: localPeerID, challenge: monitorChallenge))
+      } else {
+        try connection.send(.ready(peerID: localPeerID, motionPort: motionPort))
+      }
     case .beginInput(let sessionID, let mode, let initialModifierFlags):
       let peerID = try lock.withLock { () throws -> PeerID in
         try requireActiveLocked()
@@ -1321,6 +1337,22 @@ final class ReceiverSession: @unchecked Sendable {
       finish()
     case .ready:
       throw BonjourInputRelayError.receiverRejected("unexpected ready message")
+    case .monitorRequest(let request, let challenge):
+      guard let monitorHandler else { throw BonjourInputRelayError.receiverRejected("monitor control unavailable") }
+      try lock.withLock {
+        try requireActiveLocked()
+        guard sessionPurpose == .monitorControl, remotePeerID?.rawValue == "studio",
+          challenge == monitorChallenge, !monitorRequested else {
+          throw BonjourInputRelayError.receiverRejected("invalid monitor session")
+        }
+        monitorRequested = true
+      }
+      Task {
+        let reply = await monitorHandler(request)
+        try? connection.send(.monitorReply(reply))
+      }
+    case .monitorReply, .monitorReady:
+      throw BonjourInputRelayError.receiverRejected("unexpected monitor reply")
     case .appUpdate(let package):
       let sourcePeerID = try lock.withLock { () throws -> PeerID in
         try requireActiveLocked()

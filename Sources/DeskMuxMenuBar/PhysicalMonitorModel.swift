@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Darwin
 import DeskMuxCore
+import DeskMuxInputTransport
 
 struct MonitorFollowGate {
   var candidate: String?
@@ -74,13 +75,16 @@ enum MonitorDDC {
   @Published var message = "Read the monitor to check its current input."
   @Published var failed = false
   @Published private(set) var followsInput = false
+  private let remote: (@Sendable (AOCMonitorRequest) throws -> Int)?
   private let defaults: UserDefaults
   private var followGate = MonitorFollowGate()
   private var followTask: Task<Void, Never>?
   let route: PhysicalMonitorRoute
   let windows: VisibleScreenWindows
 
-  init(defaults: UserDefaults = .standard, localPeerID: String = "studio") {
+  init(defaults: UserDefaults = .standard, localPeerID: String = "studio",
+       remote: (@Sendable (AOCMonitorRequest) throws -> Int)? = nil) {
+    self.remote = localPeerID == "studio" ? remote : nil
     windows = VisibleScreenWindows(localPeerID: localPeerID)
     windows.start()
     self.defaults = defaults
@@ -121,10 +125,13 @@ enum MonitorDDC {
     return "Other input (\(input))"
   }
 
-  private var localDisplayUUID: String? {
-    let ids = NSScreen.screens.compactMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 }
+  private static var localDisplayIDs: [UInt32] {
+    NSScreen.screens.compactMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 }
       .filter { CGDisplayVendorNumber($0) == 1507 && CGDisplayModelNumber($0) == 9987 }
-    return PhysicalMonitorRoute.uniqueLocalDisplay(ids.compactMap { id in
+  }
+
+  private static func identity(_ ids: [UInt32]) -> String? {
+    PhysicalMonitorRoute.uniqueLocalDisplay(ids.compactMap { id in
       guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
       return CFUUIDCreateString(nil, uuid) as String
     })
@@ -134,7 +141,7 @@ enum MonitorDDC {
     for screen in NSScreen.screens {
       guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
         let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
-        (CFUUIDCreateString(nil, uuid) as String).caseInsensitiveCompare(localDisplayUUID ?? "") == .orderedSame,
+        (CFUUIDCreateString(nil, uuid) as String).caseInsensitiveCompare(Self.identity(Self.localDisplayIDs) ?? "") == .orderedSame,
         let mode = CGDisplayCopyDisplayMode(id) else { continue }
       let hz = mode.refreshRate > 0 ? String(format: "%.0f Hz", mode.refreshRate) : "Refresh rate unavailable"
       return "This Mac reports \(hz) · desktop \(mode.width) × \(mode.height). AOC panel: 4K / 60 Hz. Desktop scaling is not physical link resolution; cable bandwidth and active HDMI mode are not measured."
@@ -148,7 +155,11 @@ enum MonitorDDC {
 
   private func perform(target: Int?) {
     guard !busy else { return }
-    guard let displayUUID = localDisplayUUID else {
+    let ids = Self.localDisplayIDs
+    let displayUUID = Self.identity(ids)
+    let remote = self.remote
+    let request: AOCMonitorRequest = target == nil ? .read : target == route.studioInput ? .studio : .macbook
+    guard displayUUID != nil || (ids.isEmpty && remote != nil) else {
       failed = true; input = nil
       setFollowing(false)
       message = "Could not identify exactly one local AOC U27B3CF. No switch was attempted."
@@ -156,39 +167,13 @@ enum MonitorDDC {
     }
     busy = true; failed = false; input = nil
     message = target == nil ? "Reading monitor…" : "Switching and checking stability (about 30 seconds)…"
-    let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/deskmux-ddc")
     Task {
       let result: Result<Int, Error> = await Task.detached {
-        do {
-          return try MonitorDDC.exclusively {
-            let args = ["display", displayUUID]
-            let log = DeskMuxRuntimeEventLog(directory: FileManager.default.homeDirectoryForCurrentUser
-              .appendingPathComponent("Library/Application Support/DeskMux", isDirectory: true))
-            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
-            func record(_ detail: String) {
-              log.recordNetwork("monitor_control", peer: "local", build: build,
-                detail: "display=\(displayUUID) target=\(target.map(String.init) ?? "read") \(detail)")
-            }
-            record("started")
-            do {
-              let value = try MonitorInputOperation.perform(target: target, read: {
-                let output = try MonitorDDC.run(helper: helper, arguments: args + ["get", "input"])
-                guard let value = PhysicalMonitorRoute.parseInput(output), value > 0 else {
-                  throw NSError(domain: "Monitor", code: 4, userInfo: [NSLocalizedDescriptionKey:
-                    "Invalid input reply: \(String(output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500)))"])
-                }
-                return value
-              }, write: { value in
-                _ = try MonitorDDC.run(helper: helper, arguments: args + ["set", "input", String(value)])
-              }, trace: record)
-              record("confirmed input=\(value)")
-              return .success(value)
-            } catch {
-              record("failed: \(error.localizedDescription)")
-              throw error
-            }
-          }
-        } catch { return .failure(error) }
+        Result {
+          if let displayUUID { return try Self.localOperation(displayUUID: displayUUID, target: target) }
+          guard let remote else { throw BonjourInputRelayError.receiverRejected("MacBook unavailable") }
+          return try remote(request)
+        }
       }.value
       busy = false
       followGate.nextAllowed = Date().addingTimeInterval(3)
@@ -200,7 +185,50 @@ enum MonitorDDC {
         let wasFollowing = followsInput
         setFollowing(false)
         failed = true
-        message = "Local display \(displayUUID): " + error.localizedDescription + (wasFollowing ? " Automatic following was turned off; re-enable it after checking the monitor." : "")
+        message = (displayUUID.map { "Local display \($0): " } ?? "MacBook AOC: ") + (error is BonjourInputRelayError ? String(describing: error) : error.localizedDescription) + (wasFollowing ? " Automatic following was turned off; re-enable it after checking the monitor." : "")
+      }
+    }
+  }
+
+  static func receive(_ request: AOCMonitorRequest) async -> AOCMonitorReply {
+    guard let uuid = identity(localDisplayIDs) else { return .failed("MacBook could not identify exactly one AOC U27B3CF.") }
+    let route = UserDefaults.standard.data(forKey: "DeskMux.Experimental.AOCPhysicalRoute")
+      .flatMap { try? JSONDecoder().decode(PhysicalMonitorRoute.self, from: $0) } ?? .validatedDesk
+    let target: Int? = request == .read ? nil : request == .studio ? route.studioInput : route.macbookInput
+    return await Task.detached {
+      do { return .confirmed(try localOperation(displayUUID: uuid, target: target)) }
+      catch { return .failed(error.localizedDescription) }
+    }.value
+  }
+
+  nonisolated private static func localOperation(displayUUID: String, target: Int?) throws -> Int {
+    let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/deskmux-ddc")
+    return try MonitorDDC.exclusively {
+      let args = ["display", displayUUID]
+      let log = DeskMuxRuntimeEventLog(directory: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/DeskMux", isDirectory: true))
+      let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+      func record(_ detail: String) {
+        log.recordNetwork("monitor_control", peer: "local", build: build,
+          detail: "display=\(displayUUID) target=\(target.map(String.init) ?? "read") \(detail)")
+      }
+      record("started")
+      do {
+        let value = try MonitorInputOperation.perform(target: target, read: {
+          let output = try MonitorDDC.run(helper: helper, arguments: args + ["get", "input"])
+          guard let value = PhysicalMonitorRoute.parseInput(output), value > 0 else {
+            throw NSError(domain: "Monitor", code: 4, userInfo: [NSLocalizedDescriptionKey:
+              "Invalid input reply: \(String(output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500)))"])
+          }
+          return value
+        }, write: { value in
+          _ = try MonitorDDC.run(helper: helper, arguments: args + ["set", "input", String(value)])
+        }, trace: record)
+        record("confirmed input=\(value)")
+        return value
+      } catch {
+        record("failed: \(error.localizedDescription)")
+        throw error
       }
     }
   }

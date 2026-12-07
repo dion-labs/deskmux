@@ -16,7 +16,23 @@ struct DeskMuxMenuBarApp: App {
   @StateObject private var launchAtLogin: LaunchAtLoginModel
   @StateObject private var physicalMonitor: PhysicalMonitorModel
 
+  private static nonisolated func requestMacBookMonitor(_ request: AOCMonitorRequest) throws -> Int {
+      guard let key = PairingCodeStore.load() else { throw BonjourInputRelayError.sharedKeyMissing }
+      return try BonjourAppUpdateSource(sourcePeerID: PeerID(rawValue: "studio"), destinationPeerID: PeerID(rawValue: "macbook"),
+        sharedKey: key).requestMonitor(request)
+  }
+
   init() {
+    let arguments = Array(CommandLine.arguments.dropFirst())
+    if arguments.first == "--macbook-monitor" {
+      guard arguments.count == 2, let request = AOCMonitorRequest(rawValue: arguments[1]),
+        LocalMachineRole.detect() == .studio else {
+        FileHandle.standardError.write(Data("Usage on Studio: DeskMux --macbook-monitor read|studio|macbook\n".utf8))
+        exit(EXIT_FAILURE)
+      }
+      do { print(try Self.requestMacBookMonitor(request)); exit(EXIT_SUCCESS) }
+      catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(EXIT_FAILURE) }
+    }
     let permissions = PermissionModel()
     let inputRelay = InputRelayModel()
     let backgroundAgent = BackgroundAgentModel(localPeerID: inputRelay.localPeerID.rawValue)
@@ -35,7 +51,9 @@ struct DeskMuxMenuBarApp: App {
     _backgroundAgent = StateObject(wrappedValue: backgroundAgent)
     _screenViewer = StateObject(wrappedValue: screenViewer)
     _launchAtLogin = StateObject(wrappedValue: LaunchAtLoginModel())
-    let physicalMonitor = PhysicalMonitorModel(localPeerID: inputRelay.localPeerID.rawValue)
+    let physicalMonitor = PhysicalMonitorModel(localPeerID: inputRelay.localPeerID.rawValue) { request in
+      try Self.requestMacBookMonitor(request)
+    }
     physicalMonitor.observe(backgroundAgent)
     _physicalMonitor = StateObject(wrappedValue: physicalMonitor)
   }
@@ -1435,7 +1453,7 @@ private final class InputRelayModel: ObservableObject {
   }
 
   func configure(permissions: MacInputPermissionStatus) {
-    // This listener only accepts authenticated app updates. Input injection is
+    // This listener handles authenticated app updates and monitor requests. Input injection is
     // owned by the stable agent, so update availability must not depend on the
     // menu-bar app's Accessibility permission or on opening its panel.
     _ = permissions
@@ -1692,6 +1710,7 @@ private final class InputRelayModel: ObservableObject {
     let receiver = BonjourInputReceiver(
       peerID: localPeerID,
       sharedKey: savedPairingCode,
+      monitorHandler: { await PhysicalMonitorModel.receive($0) },
       acceptsAppUpdates: true,
       serviceType: BonjourAppUpdateSource.serviceType,
       versionAdvertisement: DeskMuxVersionAdvertisement(
